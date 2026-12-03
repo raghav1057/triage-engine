@@ -1,4 +1,5 @@
 import os
+import sys
 import json
 import base64
 import re
@@ -17,6 +18,8 @@ groq_api_key = os.getenv("GROQ_API_KEY")
 groq_client = Groq(api_key=groq_api_key)
 
 WATERMARK_OVERLAP = timedelta(minutes=5)
+STATUS_COLUMN = 8
+MESSAGE_ID_COLUMN = 9
 
 # ---- Groq LLM call ----
 def call_grok(prompt):
@@ -114,11 +117,19 @@ def get_new_emails(service, since_timestamp):
         elif "body" in payload:
             data = payload["body"].get("data", "")
             body = base64.urlsafe_b64decode(data).decode("utf-8", errors="ignore")
+        internal_date_raw = full.get("internalDate")
+        internal_date = None
+        if internal_date_raw:
+            try:
+                internal_date = datetime.fromtimestamp(int(internal_date_raw) / 1000, tz=timezone.utc)
+            except (TypeError, ValueError, OSError):
+                internal_date = None
         emails.append({
             "id": msg["id"],
             "subject": subject,
             "sender": sender,
-            "body": clean_email_body(body)
+            "body": clean_email_body(body),
+            "internal_date": internal_date,
         })
     return emails
 
@@ -142,6 +153,114 @@ PRIORITY_MAP = {
 
 def get_priority(category, sentiment):
     return PRIORITY_MAP.get((category, sentiment), 9)
+
+
+def _row_number_from_append(response):
+    try:
+        updated_range = response["updates"]["updatedRange"]
+        match = re.search(r"![A-Z]+(\d+)(?::|$)", updated_range)
+        return int(match.group(1)) if match else None
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return None
+
+
+def append_sheet_row(sheet, email, result):
+    priority = get_priority(result["category"], result["sentiment"])
+    values = [
+        email["sender"],
+        email["subject"],
+        email["body"][:200],
+        result["category"],
+        result["sentiment"],
+        result["summary"],
+        priority,
+        "classified",
+        email["id"],
+        "",
+    ]
+    response = sheet.append_row(values)
+    row_num = _row_number_from_append(response)
+    if row_num is None:
+        cell = sheet.find(email["id"], in_column=MESSAGE_ID_COLUMN)
+        row_num = cell.row if cell else None
+    return row_num
+
+
+def update_status(sheet, row_num, status):
+    if row_num is None:
+        print("WARNING: could not determine sheet row for status update.")
+        return
+    sheet.update_cell(row_num, STATUS_COLUMN, status)
+
+
+def load_sheet_state(sheet):
+    state = {}
+    rows = sheet.get_all_values()
+    for row_num, row in enumerate(rows, start=1):
+        if len(row) < MESSAGE_ID_COLUMN:
+            continue
+        message_id = str(row[MESSAGE_ID_COLUMN - 1]).strip()
+        if not message_id:
+            continue
+        def value(index):
+            return str(row[index - 1]).strip() if len(row) >= index else ""
+        state[message_id] = {
+            "row": row_num,
+            "category": value(4).lower(),
+            "summary": value(6),
+            "status": value(STATUS_COLUMN).lower(),
+        }
+    return state
+
+
+def process_email(service, sheet, email, label_id, state):
+    message_id = email["id"]
+    existing = state.get(message_id)
+
+    if existing and existing["status"] == "processed":
+        apply_triaged_label(service, message_id, label_id)
+        return
+
+    if existing:
+        row_num = existing["row"]
+        category = existing["category"]
+        summary = existing["summary"]
+        status = existing["status"] or "classified"
+        if status == "alerted":
+            status = "processed"
+            update_status(sheet, row_num, status)
+            if message_id in state:
+                state[message_id]["status"] = status
+    else:
+        result = call_grok(email["body"] or email["subject"])
+        category = result["category"]
+        summary = result["summary"]
+        row_num = append_sheet_row(sheet, email, result)
+        status = "classified"
+        if row_num is not None:
+            state[message_id] = {
+                "row": row_num,
+                "category": category,
+                "summary": summary,
+                "status": status,
+            }
+
+    if status == "classified":
+        send_alert(service, email["sender"], email["subject"], summary, category)
+        status = "processed"
+        update_status(sheet, row_num, status)
+        if message_id in state:
+            state[message_id]["status"] = status
+
+    apply_triaged_label(service, message_id, label_id)
+
+
+def compute_watermark(run_started_at, last_run, failed_internal_dates):
+    if any(value is None for value in failed_internal_dates):
+        return last_run
+    if not failed_internal_dates:
+        return run_started_at
+    return min([run_started_at] + failed_internal_dates)
 
 # ---- Add Gmail label ----
 def apply_triaged_label(service, message_id, label_id):
@@ -209,55 +328,69 @@ SHEETS_SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
     "https://www.googleapis.com/auth/drive"
 ]
-service_account_env = os.getenv("GOOGLE_SERVICE_ACCOUNT")
-if service_account_env:
-    service_account_info = json.loads(service_account_env)
-    creds = Credentials.from_service_account_info(service_account_info, scopes=SHEETS_SCOPES)
-else:
-    creds = Credentials.from_service_account_file("service-account.json", scopes=SHEETS_SCOPES)
 
-sheets_client = gspread.authorize(creds)
-sheet = sheets_client.open("triage-engine-input").sheet1
+def get_sheet():
+    service_account_env = os.getenv("GOOGLE_SERVICE_ACCOUNT")
+    if service_account_env:
+        service_account_info = json.loads(service_account_env)
+        creds = Credentials.from_service_account_info(service_account_info, scopes=SHEETS_SCOPES)
+    else:
+        creds = Credentials.from_service_account_file("service-account.json", scopes=SHEETS_SCOPES)
+    sheets_client = gspread.authorize(creds)
+    return sheets_client.open("triage-engine-input").sheet1
 
-# ---- Read last run timestamp from sheet (cell J1) ----
-last_run_raw = sheet.acell("J1").value
-if last_run_raw:
-    last_run = datetime.fromisoformat(last_run_raw).replace(tzinfo=timezone.utc)
-else:
-    last_run = datetime.now(timezone.utc) - timedelta(hours=24)
+
+def load_last_run(sheet):
+    last_run_raw = sheet.acell("J1").value
+    if last_run_raw:
+        try:
+            last_run = datetime.fromisoformat(last_run_raw)
+            if last_run.tzinfo is None:
+                last_run = last_run.replace(tzinfo=timezone.utc)
+            return last_run.astimezone(timezone.utc)
+        except (TypeError, ValueError):
+            print(f"WARNING: invalid last-run timestamp {last_run_raw!r}; using 24h lookback.")
+    return datetime.now(timezone.utc) - timedelta(hours=24)
 
 # ---- Run Gmail pipeline ----
-run_started_at = datetime.now(timezone.utc)
-gmail_service = get_gmail_service()
-label_id = get_or_create_label(gmail_service)
-emails = get_new_emails(gmail_service, last_run)
+def main():
+    sheet = get_sheet()
+    run_started_at = datetime.now(timezone.utc)
+    last_run = load_last_run(sheet)
+    gmail_service = get_gmail_service()
+    label_id = get_or_create_label(gmail_service)
+    state = load_sheet_state(sheet)
+    emails = get_new_emails(gmail_service, last_run)
 
-print(f"Found {len(emails)} new emails since last run.")
+    print(f"Found {len(emails)} new emails since {last_run.isoformat()}.")
 
-for email in emails:
-    if is_blocked_sender(email["sender"]) or is_self_generated_alert(email["subject"]):
-        print(f"Skipped (blocked or self-generated): {email['subject']}")
-        apply_triaged_label(gmail_service, email["id"], label_id)
-        continue
+    processed = 0
+    skipped = 0
+    failed = 0
+    failed_internal_dates = []
 
-    result = call_grok(email["body"] or email["subject"])
-    priority = get_priority(result["category"], result["sentiment"])
-    print(f"[{result['category']}/{result['sentiment']}] priority={priority} {email['subject']} — {result['summary']}")
+    for email in emails:
+        try:
+            if is_blocked_sender(email["sender"]) or is_self_generated_alert(email["subject"]):
+                print(f"Skipped (blocked or self-generated): {email['subject']}")
+                apply_triaged_label(gmail_service, email["id"], label_id)
+                skipped += 1
+                continue
 
-    sheet.append_row([
-        email["sender"],
-        email["subject"],
-        email["body"][:200],
-        result["category"],
-        result["sentiment"],
-        result["summary"],
-        priority,
-        "processed"
-    ])
+            process_email(gmail_service, sheet, email, label_id, state)
+            processed += 1
+        except Exception as exc:
+            failed += 1
+            failed_internal_dates.append(email.get("internal_date"))
+            print(f"ERROR processing message {email['id']} ({email['subject']!r}): {exc}", file=sys.stderr)
 
-    send_alert(gmail_service, email["sender"], email["subject"], result["summary"], result["category"])
-    apply_triaged_label(gmail_service, email["id"], label_id)
+    watermark = compute_watermark(run_started_at, last_run, failed_internal_dates)
+    sheet.update_acell("J1", watermark.isoformat())
+    print(
+        f"Done. processed={processed} skipped={skipped} failed={failed} "
+        f"watermark={watermark.isoformat()}"
+    )
 
-# ---- Update last run timestamp ----
-sheet.update_acell("J1", run_started_at.isoformat())
-print("Done. Timestamp updated.")
+
+if __name__ == "__main__":
+    main()
