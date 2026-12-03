@@ -113,11 +113,34 @@ def get_gmail_service():
     return build("gmail", "v1", credentials=creds)
 
 # ---- Clean email body ----
+SIGNOFF_RE = re.compile(
+    r"(?i)^(?:(?:--|__+|\*\*+)\s*|"
+    r"(?:best\s+)?(?:regards|thanks|thank\s+you|sincerely|cheers)[,.!]?\s*|"
+    r"sent\s+from\s+(?:my|mail|outlook|gmail|yahoo|aol|windows)\b.*)\s*$"
+)
+
+
 def clean_email_body(text):
-    text = re.sub(r"(?m)^>.*$", "", text)
-    text = re.sub(r"(?mi)^(--|__|\*\*|regards|thanks|sincerely|sent from).*$", "", text)
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    text = text.strip()
+    if not text:
+        return ""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"(?m)^\s*>.*\n?", "", text)
+    text = re.split(r"(?m)^--\s*$", text, maxsplit=1)[0]
+    lines = text.splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    signature_start = None
+    search_start = max(0, len(lines) - 10)
+    for index in range(search_start, len(lines)):
+        if SIGNOFF_RE.match(lines[index].strip()):
+            signature_start = index
+            break
+    if signature_start is not None:
+        lines = lines[:signature_start]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    text = "\n".join(lines)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
     words = text.split()
     if len(words) > 300:
         text = " ".join(words[:300]) + "..."
