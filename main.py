@@ -464,8 +464,10 @@ BLOCKED_SENDERS = [
 def is_blocked_sender(sender):
     sender_lower = sender.lower()
     return any(blocked in sender_lower for blocked in BLOCKED_SENDERS)
+
+
 def is_self_generated_alert(subject):
-    return subject.startswith("Bug Alert:") or (subject.startswith("[") and "]" in subject)
+    return bool(re.search(r"\[triage-alert\]", subject or "", re.IGNORECASE))
 
 # ---- Google Sheets auth ----
 SHEETS_SCOPES = [
