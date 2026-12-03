@@ -475,20 +475,29 @@ def get_or_create_label(service, label_name="triaged"):
     return new_label["id"]
 
 # ---- Send category-based alert email ----
+def _sanitize_header_value(value, max_length):
+    text = str(value if value is not None else "")
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:max_length]
+
+
 def send_alert(service, sender_email, subject, summary, category):
-    env_name = "ALERT_TO_BUG" if category == "bug" else "ALERT_TO_OTHER"
-    alert_to = os.getenv(env_name)
+    category_key = _sanitize_header_value(category, 40).lower() or "other"
+    safe_subject = _sanitize_header_value(subject, 200) or "(no subject)"
+    env_name = "ALERT_TO_BUG" if category_key == "bug" else "ALERT_TO_OTHER"
+    alert_to = _sanitize_header_value(os.getenv(env_name), 1000)
     if not alert_to:
         raise RuntimeError(f"{env_name} is not set")
-    if category == "bug":
-        alert_subject = f"[triage-alert] Bug: {subject}"
+    if category_key == "bug":
+        alert_subject = f"[triage-alert] Bug: {safe_subject}"
     else:
-        alert_subject = f"[triage-alert] [{category.capitalize()}] {subject}"
+        alert_subject = f"[triage-alert] [{category_key.capitalize()}] {safe_subject}"
 
-    alert_body = f"""A new email has been classified as: {category}
+    alert_body = f"""A new email has been classified as: {category_key}
 
 From: {sender_email}
-Subject: {subject}
+Subject: {safe_subject}
 Summary: {summary}
 
 Check the triage sheet for full details.
@@ -501,7 +510,7 @@ Check the triage sheet for full details.
         userId="me",
         body={"raw": encoded}
     ).execute()
-    print(f"Alert sent to {alert_to} for category: {category}")
+    print(f"Alert sent to {alert_to} for category: {category_key}")
 
 # ---- Sender blocklist ----
 BLOCKED_SENDERS = [
