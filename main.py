@@ -439,6 +439,12 @@ def process_email(service, sheet, email, label_id, state):
 
     if status == "classified":
         send_alert(service, email["sender"], email["subject"], summary, category)
+        status = "alerted"
+        update_status(sheet, row_num, status)
+        if message_id in state:
+            state[message_id]["status"] = status
+
+    if status == "alerted":
         status = "processed"
         update_status(sheet, row_num, status)
         if message_id in state:
