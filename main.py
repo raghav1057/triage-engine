@@ -17,7 +17,7 @@ groq_api_key = os.getenv("GROQ_API_KEY")
 groq_client = Groq(api_key=groq_api_key)
 
 # ---- Groq LLM call ----
-def call_gemini(prompt):
+def call_grok(prompt):
     system_instructions = (
         "You are a support ticket triage assistant. "
         "Given a piece of raw customer text, respond with ONLY a JSON object "
@@ -223,7 +223,7 @@ for email in emails:
         apply_triaged_label(gmail_service, email["id"], label_id)
         continue
 
-    result = call_gemini(email["body"] or email["subject"])
+    result = call_grok(email["body"] or email["subject"])
     priority = get_priority(result["category"], result["sentiment"])
     print(f"[{result['category']}/{result['sentiment']}] priority={priority} {email['subject']} — {result['summary']}")
 
