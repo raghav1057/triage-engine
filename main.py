@@ -507,6 +507,10 @@ def load_last_run(sheet):
             print(f"WARNING: invalid last-run timestamp {last_run_raw!r}; using 24h lookback.")
     return datetime.now(timezone.utc) - timedelta(hours=24)
 
+
+def save_last_run(sheet, watermark):
+    sheet.update([[watermark.isoformat()]], "J1", raw=True)
+
 # ---- Run Gmail pipeline ----
 def main():
     sheet = get_sheet()
@@ -540,7 +544,7 @@ def main():
             print(f"ERROR processing message {email['id']} ({email['subject']!r}): {exc}", file=sys.stderr)
 
     watermark = compute_watermark(run_started_at, last_run, failed_internal_dates)
-    sheet.update_acell("J1", watermark.isoformat())
+    save_last_run(sheet, watermark)
     print(
         f"Done. processed={processed} skipped={skipped} failed={failed} "
         f"watermark={watermark.isoformat()}"
