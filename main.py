@@ -44,6 +44,36 @@ SEND_SCOPES = {
 }
 
 # ---- Groq LLM call ----
+ALLOWED_CATEGORIES = {"bug", "praise", "complaint", "other"}
+ALLOWED_SENTIMENTS = {"angry", "frustrated", "worried", "neutral", "happy"}
+MAX_SUMMARY_LENGTH = 500
+
+
+def _strip_code_fences(text):
+    text = str(text or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\s*```$", "", text)
+    return text.strip()
+
+
+def normalize_triage_result(result):
+    if not isinstance(result, dict):
+        result = {}
+    category = str(result.get("category", "")).strip().lower()
+    if category not in ALLOWED_CATEGORIES:
+        category = "other"
+    sentiment = str(result.get("sentiment", "")).strip().lower()
+    if sentiment not in ALLOWED_SENTIMENTS:
+        sentiment = "neutral"
+    summary = result.get("summary")
+    summary = str(summary).strip() if summary is not None else ""
+    if not summary:
+        summary = "No summary available."
+    summary = summary[:MAX_SUMMARY_LENGTH]
+    return {"category": category, "sentiment": sentiment, "summary": summary}
+
+
 def call_grok(prompt):
     system_instructions = (
         "You are a support ticket triage assistant. "
@@ -66,17 +96,17 @@ def call_grok(prompt):
     )
     raw_output = response.choices[0].message.content
     try:
-        result = json.loads(raw_output)
+        result = json.loads(_strip_code_fences(raw_output))
         if not isinstance(result, dict):
             raise ValueError("response is not a JSON object")
     except (ValueError, TypeError):
         print(f"WARNING: Groq returned invalid JSON: {raw_output!r}", file=sys.stderr)
         result = {
-            "summary": raw_output[:100] if raw_output else "No summary available.",
+            "summary": str(raw_output)[:100] if raw_output else "No summary available.",
             "category": "other",
             "sentiment": "neutral",
         }
-    return result
+    return normalize_triage_result(result)
 
 # ---- Gmail auth ----
 def _load_gmail_token_data():
