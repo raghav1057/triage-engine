@@ -54,6 +54,11 @@ Both credential sources follow the same fallback pattern: check for an environme
 
 1. Clone this repo
 2. Create a `.env` file locally:
+   ```
+   GROQ_API_KEY=your_groq_api_key
+   ALERT_TO_BUG=bugs@example.com
+   ALERT_TO_OTHER=alerts@example.com
+   ```
 3. Create a Google Cloud project, enable Sheets, Drive, and Gmail APIs
 4. Create a service account with Sheets + Drive access, download key as `service-account.json`
 5. Share your Google Sheet with the service account email
@@ -62,10 +67,12 @@ Both credential sources follow the same fallback pattern: check for an environme
 8. Install dependencies: `pip install -r requirements.txt`
 9. Run locally: `python main.py`
 
-For automated runs, add these three GitHub repository secrets:
+For automated runs, add these five GitHub repository secrets:
 - `GROQ_API_KEY`
 - `GOOGLE_SERVICE_ACCOUNT` (full contents of `service-account.json`)
 - `GMAIL_TOKEN` (full contents of `token.json`)
+- `ALERT_TO_BUG` (email address for bug alerts)
+- `ALERT_TO_OTHER` (email address for non-bug alerts)
 
 ## Roadmap
 

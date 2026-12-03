@@ -435,12 +435,14 @@ def get_or_create_label(service, label_name="triaged"):
 
 # ---- Send category-based alert email ----
 def send_alert(service, sender_email, subject, summary, category):
+    env_name = "ALERT_TO_BUG" if category == "bug" else "ALERT_TO_OTHER"
+    alert_to = os.getenv(env_name)
+    if not alert_to:
+        raise RuntimeError(f"{env_name} is not set")
     if category == "bug":
-        alert_to = "projectmailtest01@gmail.com"
-        alert_subject = f"Bug Alert: {subject}"
+        alert_subject = f"[triage-alert] Bug: {subject}"
     else:
-        alert_to = "anonymous981061@gmail.com"
-        alert_subject = f"[{category.capitalize()}] {subject}"
+        alert_subject = f"[triage-alert] [{category.capitalize()}] {subject}"
 
     alert_body = f"""A new email has been classified as: {category}
 

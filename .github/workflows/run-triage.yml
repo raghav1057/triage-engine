@@ -26,4 +26,6 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GOOGLE_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_SERVICE_ACCOUNT }}
           GMAIL_TOKEN: ${{ secrets.GMAIL_TOKEN }}
+          ALERT_TO_BUG: ${{ secrets.ALERT_TO_BUG }}
+          ALERT_TO_OTHER: ${{ secrets.ALERT_TO_OTHER }}
         run: python main.py
