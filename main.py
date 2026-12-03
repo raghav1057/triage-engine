@@ -12,6 +12,7 @@ from google.oauth2.service_account import Credentials
 from google.oauth2.credentials import Credentials as OAuthCredentials
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 from groq import Groq
 
 load_dotenv()
@@ -288,7 +289,13 @@ def get_new_emails(service, since_timestamp):
             break
     emails = []
     for msg in messages:
-        full = service.users().messages().get(userId="me", id=msg["id"], format="full").execute()
+        try:
+            full = service.users().messages().get(userId="me", id=msg["id"], format="full").execute()
+        except HttpError as exc:
+            if getattr(exc.resp, "status", None) == 404:
+                print(f"WARNING: message {msg['id']} disappeared; skipping.", file=sys.stderr)
+                continue
+            raise
         payload = full.get("payload", {}) or {}
         headers = {
             header.get("name"): header.get("value")
@@ -297,7 +304,11 @@ def get_new_emails(service, since_timestamp):
         }
         subject = headers.get("Subject") or "(no subject)"
         sender = headers.get("From") or "(unknown)"
-        body = extract_body(payload)
+        try:
+            body = extract_body(payload)
+        except Exception as exc:
+            print(f"WARNING: could not extract body for message {msg['id']}: {exc}", file=sys.stderr)
+            body = ""
         internal_date_raw = full.get("internalDate")
         internal_date = None
         if internal_date_raw:
