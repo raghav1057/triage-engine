@@ -67,8 +67,15 @@ def call_grok(prompt):
     raw_output = response.choices[0].message.content
     try:
         result = json.loads(raw_output)
-    except json.JSONDecodeError:
-        result = {"summary": raw_output[:100], "category": "other", "sentiment": "neutral"}
+        if not isinstance(result, dict):
+            raise ValueError("response is not a JSON object")
+    except (ValueError, TypeError):
+        print(f"WARNING: Groq returned invalid JSON: {raw_output!r}", file=sys.stderr)
+        result = {
+            "summary": raw_output[:100] if raw_output else "No summary available.",
+            "category": "other",
+            "sentiment": "neutral",
+        }
     return result
 
 # ---- Gmail auth ----
