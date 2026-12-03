@@ -4,6 +4,8 @@ import json
 import base64
 import re
 import email.mime.text as mime_text
+from email.errors import HeaderParseError
+from email.header import decode_header, make_header
 from datetime import datetime, timezone, timedelta
 from html.parser import HTMLParser
 from dotenv import load_dotenv
@@ -229,14 +231,49 @@ def html_to_text(html):
     return parser.get_text()
 
 
+def decode_mime_header(value):
+    if value is None:
+        return ""
+    try:
+        return str(make_header(decode_header(str(value))))
+    except (HeaderParseError, TypeError, ValueError, LookupError):
+        return str(value)
+
+
+def _part_charset(part):
+    for header in part.get("headers", []) or []:
+        if (header.get("name") or "").lower() != "content-type":
+            continue
+        match = re.search(
+            r"charset\s*=\s*[\"']?([^;\"'\s]+)",
+            header.get("value") or "",
+            re.IGNORECASE,
+        )
+        if match:
+            return match.group(1)
+    return None
+
+
+def _decode_bytes(data, charset=None):
+    encodings = [charset] if charset else []
+    encodings.extend(["utf-8", "windows-1252", "latin-1"])
+    for encoding in encodings:
+        try:
+            return data.decode(encoding)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
 def _decode_part(part):
     data = part.get("body", {}).get("data")
     if not data:
         return ""
     try:
-        return base64.urlsafe_b64decode(data).decode("utf-8", errors="ignore")
+        raw = base64.urlsafe_b64decode(data)
     except (TypeError, ValueError):
         return ""
+    return _decode_bytes(raw, _part_charset(part))
 
 
 def extract_body(payload):
@@ -302,8 +339,8 @@ def get_new_emails(service, since_timestamp):
             for header in payload.get("headers", []) or []
             if header.get("name")
         }
-        subject = headers.get("Subject") or "(no subject)"
-        sender = headers.get("From") or "(unknown)"
+        subject = decode_mime_header(headers.get("Subject")) or "(no subject)"
+        sender = decode_mime_header(headers.get("From")) or "(unknown)"
         try:
             body = extract_body(payload)
         except Exception as exc:
