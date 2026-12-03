@@ -452,7 +452,7 @@ def compute_watermark(run_started_at, last_run, failed_internal_dates):
         return last_run
     if not failed_internal_dates:
         return run_started_at
-    return min([run_started_at] + failed_internal_dates)
+    return max(last_run, min([run_started_at] + failed_internal_dates))
 
 # ---- Add Gmail label ----
 def apply_triaged_label(service, message_id, label_id):
