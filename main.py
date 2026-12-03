@@ -16,6 +16,8 @@ load_dotenv()
 groq_api_key = os.getenv("GROQ_API_KEY")
 groq_client = Groq(api_key=groq_api_key)
 
+WATERMARK_OVERLAP = timedelta(minutes=5)
+
 # ---- Groq LLM call ----
 def call_grok(prompt):
     system_instructions = (
@@ -77,10 +79,24 @@ def clean_email_body(text):
 
 # ---- Fetch new emails since last run ----
 def get_new_emails(service, since_timestamp):
-    after = int(since_timestamp.timestamp())
+    after = max(0, int((since_timestamp - WATERMARK_OVERLAP).timestamp()))
     query = f"after:{after} -label:triaged -from:me"  # Add "-from:me" to exclude emails we sent
-    results = service.users().messages().list(userId="me", q=query).execute()
-    messages = results.get("messages", [])
+    messages = []
+    seen_ids = set()
+    page_token = None
+    while True:
+        params = {"userId": "me", "q": query, "maxResults": 500}
+        if page_token:
+            params["pageToken"] = page_token
+        results = service.users().messages().list(**params).execute()
+        for msg in results.get("messages", []) or []:
+            message_id = msg.get("id")
+            if message_id and message_id not in seen_ids:
+                seen_ids.add(message_id)
+                messages.append(msg)
+        page_token = results.get("nextPageToken")
+        if not page_token:
+            break
     emails = []
     for msg in messages:
         full = service.users().messages().get(userId="me", id=msg["id"], format="full").execute()
@@ -211,6 +227,7 @@ else:
     last_run = datetime.now(timezone.utc) - timedelta(hours=24)
 
 # ---- Run Gmail pipeline ----
+run_started_at = datetime.now(timezone.utc)
 gmail_service = get_gmail_service()
 label_id = get_or_create_label(gmail_service)
 emails = get_new_emails(gmail_service, last_run)
@@ -242,5 +259,5 @@ for email in emails:
     apply_triaged_label(gmail_service, email["id"], label_id)
 
 # ---- Update last run timestamp ----
-sheet.update_acell("J1", datetime.now(timezone.utc).isoformat())
+sheet.update_acell("J1", run_started_at.isoformat())
 print("Done. Timestamp updated.")
