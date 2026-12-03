@@ -21,6 +21,27 @@ WATERMARK_OVERLAP = timedelta(minutes=5)
 STATUS_COLUMN = 8
 MESSAGE_ID_COLUMN = 9
 
+GMAIL_SCOPES = [
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.modify",
+]
+READ_SCOPES = {
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://mail.google.com/",
+}
+LABEL_SCOPES = {
+    "https://www.googleapis.com/auth/gmail.labels",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://mail.google.com/",
+}
+SEND_SCOPES = {
+    "https://www.googleapis.com/auth/gmail.send",
+    "https://www.googleapis.com/auth/gmail.compose",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://mail.google.com/",
+}
+
 # ---- Groq LLM call ----
 def call_grok(prompt):
     system_instructions = (
@@ -50,22 +71,43 @@ def call_grok(prompt):
     return result
 
 # ---- Gmail auth ----
+def _load_gmail_token_data():
+    token_env = os.getenv("GMAIL_TOKEN")
+    if token_env:
+        return json.loads(token_env)
+    with open("token.json", "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _validate_gmail_scopes(token_data):
+    scopes = token_data.get("scopes") or []
+    if isinstance(scopes, str):
+        scopes = [scopes]
+    granted = set(scopes)
+    if not granted:
+        return
+    missing = []
+    if not granted & READ_SCOPES:
+        missing.append("read")
+    if not granted & LABEL_SCOPES:
+        missing.append("modify labels")
+    if not granted & SEND_SCOPES:
+        missing.append("send")
+    if missing:
+        raise RuntimeError(
+            "GMAIL_TOKEN is missing scopes for " + ", ".join(missing) +
+            ". Re-run authorize.py and update the token."
+        )
+
+
 def get_gmail_service():
-    gmail_token_env = os.getenv("GMAIL_TOKEN")
-    GMAIL_SCOPES = [
-        "https://www.googleapis.com/auth/gmail.readonly",
-        "https://www.googleapis.com/auth/gmail.modify",
-        "https://www.googleapis.com/auth/gmail.send"
-    ]
-    if gmail_token_env:
-        token_data = json.loads(gmail_token_env)
-        creds = OAuthCredentials.from_authorized_user_info(token_data, GMAIL_SCOPES)
-    else:
-        creds = OAuthCredentials.from_authorized_user_file("token.json", GMAIL_SCOPES)
+    token_data = _load_gmail_token_data()
+    _validate_gmail_scopes(token_data)
+    creds = OAuthCredentials.from_authorized_user_info(token_data, GMAIL_SCOPES)
     if creds.expired and creds.refresh_token:
         creds.refresh(Request())
-        if not gmail_token_env:
-            with open("token.json", "w") as f:
+        if not os.getenv("GMAIL_TOKEN"):
+            with open("token.json", "w", encoding="utf-8") as f:
                 f.write(creds.to_json())
     return build("gmail", "v1", credentials=creds)
 
