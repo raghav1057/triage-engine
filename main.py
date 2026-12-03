@@ -5,6 +5,7 @@ import base64
 import re
 import email.mime.text as mime_text
 from datetime import datetime, timezone, timedelta
+from html.parser import HTMLParser
 from dotenv import load_dotenv
 import gspread
 from google.oauth2.service_account import Credentials
@@ -122,6 +123,89 @@ def clean_email_body(text):
         text = " ".join(words[:300]) + "..."
     return text
 
+
+class _HTMLTextExtractor(HTMLParser):
+    SKIP_TAGS = {"script", "style", "head"}
+    BLOCK_TAGS = {
+        "br", "p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6",
+        "blockquote", "section", "article", "header", "footer",
+    }
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self._parts = []
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag in self.SKIP_TAGS:
+            self._skip_depth += 1
+        elif tag in self.BLOCK_TAGS:
+            self._parts.append("\n")
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if tag in self.SKIP_TAGS:
+            self._skip_depth = max(0, self._skip_depth - 1)
+        elif tag in self.BLOCK_TAGS:
+            self._parts.append("\n")
+
+    def handle_data(self, data):
+        if not self._skip_depth:
+            self._parts.append(data)
+
+    def get_text(self):
+        return "".join(self._parts)
+
+
+def html_to_text(html):
+    parser = _HTMLTextExtractor()
+    try:
+        parser.feed(html)
+        parser.close()
+    except Exception:
+        return re.sub(r"<[^>]+>", " ", html)
+    return parser.get_text()
+
+
+def _decode_part(part):
+    data = part.get("body", {}).get("data")
+    if not data:
+        return ""
+    try:
+        return base64.urlsafe_b64decode(data).decode("utf-8", errors="ignore")
+    except (TypeError, ValueError):
+        return ""
+
+
+def extract_body(payload):
+    plain_parts = []
+    html_parts = []
+
+    def walk(part):
+        if not isinstance(part, dict):
+            return
+        if part.get("filename"):
+            return
+        mime_type = (part.get("mimeType") or "").lower()
+        if mime_type == "text/plain":
+            text = _decode_part(part)
+            if text.strip():
+                plain_parts.append(text)
+        elif mime_type == "text/html":
+            text = _decode_part(part)
+            if text.strip():
+                html_parts.append(text)
+        for child in part.get("parts", []) or []:
+            walk(child)
+
+    walk(payload)
+    if plain_parts:
+        return "\n\n".join(plain_parts)
+    if html_parts:
+        return html_to_text("\n\n".join(html_parts))
+    return ""
+
 # ---- Fetch new emails since last run ----
 def get_new_emails(service, since_timestamp):
     after = max(0, int((since_timestamp - WATERMARK_OVERLAP).timestamp()))
@@ -145,20 +229,15 @@ def get_new_emails(service, since_timestamp):
     emails = []
     for msg in messages:
         full = service.users().messages().get(userId="me", id=msg["id"], format="full").execute()
-        headers = {h["name"]: h["value"] for h in full["payload"]["headers"]}
-        subject = headers.get("Subject", "(no subject)")
-        sender = headers.get("From", "(unknown)")
-        body = ""
-        payload = full["payload"]
-        if "parts" in payload:
-            for part in payload["parts"]:
-                if part["mimeType"] == "text/plain":
-                    data = part["body"].get("data", "")
-                    body = base64.urlsafe_b64decode(data).decode("utf-8", errors="ignore")
-                    break
-        elif "body" in payload:
-            data = payload["body"].get("data", "")
-            body = base64.urlsafe_b64decode(data).decode("utf-8", errors="ignore")
+        payload = full.get("payload", {}) or {}
+        headers = {
+            header.get("name"): header.get("value")
+            for header in payload.get("headers", []) or []
+            if header.get("name")
+        }
+        subject = headers.get("Subject") or "(no subject)"
+        sender = headers.get("From") or "(unknown)"
+        body = extract_body(payload)
         internal_date_raw = full.get("internalDate")
         internal_date = None
         if internal_date_raw:
