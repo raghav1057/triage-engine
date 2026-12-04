@@ -5,7 +5,7 @@ import base64
 import re
 import email.mime.text as mime_text
 from email.errors import HeaderParseError
-from email.header import decode_header, make_header
+from email.header import decode_header
 from datetime import datetime, timezone, timedelta
 from html.parser import HTMLParser
 from dotenv import load_dotenv
@@ -234,10 +234,20 @@ def html_to_text(html):
 def decode_mime_header(value):
     if value is None:
         return ""
+    text = str(value)
+    if "=?" not in text:
+        return text
     try:
-        return str(make_header(decode_header(str(value))))
+        parts = decode_header(text)
     except (HeaderParseError, TypeError, ValueError, LookupError):
-        return str(value)
+        return text
+    decoded = []
+    for part, charset in parts:
+        if isinstance(part, bytes):
+            decoded.append(_decode_bytes(part, charset))
+        else:
+            decoded.append(part)
+    return "".join(decoded)
 
 
 def _part_charset(part):
